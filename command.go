@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"gatorcli/internal/database"
+	"html"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,21 +83,147 @@ func handlerReset(s *state, cmd command) error {
 	return nil
 }
 
-func handlerUsers(s * state, cmd command) error {
+func handlerUsers(s *state, cmd command) error {
 	users, err := s.db.GetUsers(context.Background())
 	if err != nil {
 		return err
 	}
 	currentTag := "(current)"
-	
+
 	for _, user := range users {
 		if user.Name == s.config.CurrentUser {
 			fmt.Printf("* %v %v\n", user.Name, currentTag)
-			break
+		} else {
+			fmt.Println(user.Name)
 		}
-		fmt.Println(user.Name)
 	}
 
+	return nil
+}
+
+func handlerAgg(s *state, cmd command) error {
+	feedUrl := "https://www.wagslane.dev/index.xml"
+	rss, err := fetchFeed(context.Background(), feedUrl)
+	if err != nil {
+		return fmt.Errorf("Failed to fetch rss for %v: %v", feedUrl, err)
+	}
+
+	fmt.Println("RSS Channel Title: ", html.UnescapeString(rss.Channel.Title))
+	fmt.Println("RSS Channel Description: ", html.UnescapeString(rss.Channel.Description))
+	for _, item := range rss.Channel.Item {
+		fmt.Println("\tRSS Item Title: ", html.UnescapeString(item.Title))
+		fmt.Println("\tRSS Item Description: ", html.UnescapeString(item.Description))
+	}
+
+	return nil
+}
+
+func handlerAddFeed(s *state, cmd command, user database.User) error {
+	if len(cmd.Arguments) < 2 {
+		return fmt.Errorf("You must provide name and url to add feed!\n")
+	}
+
+	feed, err := s.db.CreateFeed(context.Background(), database.CreateFeedParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		Name:      cmd.Arguments[0],
+		Url:       cmd.Arguments[1],
+		UserID:    user.ID,
+	})
+
+	if err != nil {
+		return err
+	}
+
+	if _, err := s.db.CreateFeedFollow(context.Background(), database.CreateFeedFollowParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		UserID:    user.ID,
+		FeedID:    feed.ID,
+	}); err != nil {
+		return err
+	}
+
+	fmt.Printf("Success creating a new feed: %v\n", feed)
+
+	return nil
+}
+
+func handlerFeeds(s *state, cmd command) error {
+	feeds, err := s.db.GetFeed(context.Background())
+	if err != nil {
+		return err
+	}
+
+	for i, feed := range feeds {
+		fmt.Printf("%v\n", i+1)
+		fmt.Println("Name: ", feed.Name)
+		fmt.Println("URL: ", feed.Url)
+		fmt.Println("Added by: ", feed.Username)
+	}
+
+	return nil
+}
+
+func handlerFollow(s *state, cmd command, user database.User) error {
+	if len(cmd.Arguments) < 1 {
+		return fmt.Errorf("You must provide url to follow feed!\n")
+	}
+
+	url := cmd.Arguments[0]
+
+	feed, err := s.db.GetFeedByUrl(context.Background(), url)
+	if err != nil {
+		return err
+	}
+
+	feedFollow, err := s.db.CreateFeedFollow(context.Background(), database.CreateFeedFollowParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		UserID:    user.ID,
+		FeedID:    feed.ID,
+	})
+
+	fmt.Printf("%v follow feed %v\n", feedFollow.Username, feedFollow.Feedname)
+
+	return nil
+}
+
+func handlerFollowing(s *state, cmd command, user database.User) error {
+	feedFollowing, err := s.db.GetFeedFollowsForUser(context.Background(), user.ID)
+	if err != nil {
+		return err
+	}
+
+	for i, feed := range feedFollowing {
+		fmt.Printf("%v\n", i+1)
+		fmt.Println("Name: ", feed.Feedname)
+		fmt.Println("URL: ", feed.Url)
+		fmt.Println("Added by: ", feed.Username)
+	}
+
+	return nil
+}
+
+func handlerUnfollow(s *state, cmd command, user database.User) error {
+	if (len(cmd.Arguments) < 1) {
+		return fmt.Errorf("You must provide url to unfollow feed!\n")
+	}
+	url := cmd.Arguments[0]
+	feed, err := s.db.GetFeedByUrl(context.Background(), url)
+	if err != nil {
+		return err
+	}
+
+	if err := s.db.DeleteFeedFollows(context.Background(), database.DeleteFeedFollowsParams{
+		UserID: user.ID,
+		FeedID: feed.ID,
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -112,4 +239,22 @@ func (c *commands) run(s *state, cmd command) error {
 
 func (c *commands) register(name string, f func(*state, command) error) {
 	c.List[name] = f
+}
+
+func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) error) func(*state, command) error {
+	return func(s *state, c command) error {
+		user, err := s.db.GetUser(context.Background(), s.config.CurrentUser)
+		if err != nil {
+			return err
+		}
+
+		errSetter := s.config.setUser(user.Name)
+		if errSetter != nil {
+			return err
+		}
+
+		handler(s, c, user)
+
+		return nil
+	}
 }

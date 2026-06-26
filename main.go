@@ -29,6 +29,12 @@ func main() {
 	commands.register("register", handlerRegister)
 	commands.register("reset", handlerReset)
 	commands.register("users", handlerUsers)
+	commands.register("agg", handlerAgg)
+	commands.register("feeds", handlerFeeds)
+	commands.register("addfeed", middlewareLoggedIn(handlerAddFeed))
+	commands.register("follow", middlewareLoggedIn(handlerFollow))
+	commands.register("following", middlewareLoggedIn(handlerFollowing))
+	commands.register("unfollow", middlewareLoggedIn(handlerUnfollow))
 
 	arguments := os.Args
 	if len(arguments) < 2 {
