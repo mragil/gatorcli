@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"gatorcli/internal/database"
 	"html"
@@ -102,20 +103,24 @@ func handlerUsers(s *state, cmd command) error {
 }
 
 func handlerAgg(s *state, cmd command) error {
-	feedUrl := "https://www.wagslane.dev/index.xml"
-	rss, err := fetchFeed(context.Background(), feedUrl)
+	if len(cmd.Arguments) < 1 {
+		return fmt.Errorf("You must provide time between request to use aggregate feeds\n")
+	}
+
+	duration, err := time.ParseDuration(cmd.Arguments[0])
 	if err != nil {
-		return fmt.Errorf("Failed to fetch rss for %v: %v", feedUrl, err)
+		return err
 	}
 
-	fmt.Println("RSS Channel Title: ", html.UnescapeString(rss.Channel.Title))
-	fmt.Println("RSS Channel Description: ", html.UnescapeString(rss.Channel.Description))
-	for _, item := range rss.Channel.Item {
-		fmt.Println("\tRSS Item Title: ", html.UnescapeString(item.Title))
-		fmt.Println("\tRSS Item Description: ", html.UnescapeString(item.Description))
-	}
+	ticker := time.NewTicker(duration)
+	defer ticker.Stop()
 
-	return nil
+	for ; ; <-ticker.C {
+		err := scrapeFeeds(s)
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func handlerAddFeed(s *state, cmd command, user database.User) error {
@@ -209,7 +214,7 @@ func handlerFollowing(s *state, cmd command, user database.User) error {
 }
 
 func handlerUnfollow(s *state, cmd command, user database.User) error {
-	if (len(cmd.Arguments) < 1) {
+	if len(cmd.Arguments) < 1 {
 		return fmt.Errorf("You must provide url to unfollow feed!\n")
 	}
 	url := cmd.Arguments[0]
@@ -257,4 +262,37 @@ func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) 
 
 		return nil
 	}
+}
+
+func scrapeFeeds(s *state) error {
+	feed, err := s.db.GetNextFeedToFetch(context.Background())
+	if err != nil {
+		return err
+	}
+
+	errMarking := s.db.MarkFeedFetched(context.Background(), database.MarkFeedFetchedParams{
+		ID: feed.ID,
+		LastFetchedAt: sql.NullTime{
+			Time:  time.Now(),
+			Valid: true,
+		},
+	})
+	if errMarking != nil {
+		return err
+	}
+
+	fmt.Println("Try to fetch rss for ", feed.Url)
+	rss, err := fetchFeed(context.Background(), feed.Url)
+	if err != nil {
+		return fmt.Errorf("Failed to fetch rss for %v: %v", feed.Url, err)
+	}
+
+	fmt.Println("RSS Channel Title: ", html.UnescapeString(rss.Channel.Title))
+	// fmt.Println("RSS Channel Description: ", html.UnescapeString(rss.Channel.Description))
+	// for _, item := range rss.Channel.Item {
+	// 	fmt.Println("\tRSS Item Title: ", html.UnescapeString(item.Title))
+	// 	fmt.Println("\tRSS Item Description: ", html.UnescapeString(item.Description))
+	// }
+
+	return nil
 }
