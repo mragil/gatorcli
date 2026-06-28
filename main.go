@@ -31,6 +31,7 @@ func main() {
 	commands.register("users", handlerUsers)
 	commands.register("agg", handlerAgg)
 	commands.register("feeds", handlerFeeds)
+	commands.register("browse", handlerBrowse)
 	commands.register("addfeed", middlewareLoggedIn(handlerAddFeed))
 	commands.register("follow", middlewareLoggedIn(handlerFollow))
 	commands.register("following", middlewareLoggedIn(handlerFollowing))

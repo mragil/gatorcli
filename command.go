@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"gatorcli/internal/database"
 	"html"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	pq "github.com/lib/pq"
 )
 
 type state struct {
@@ -232,8 +235,43 @@ func handlerUnfollow(s *state, cmd command, user database.User) error {
 	return nil
 }
 
+func handlerBrowse(s *state, cmd command) error {
+	limitStr := "2"
+	if len(cmd.Arguments) > 0 {
+		limitStr = cmd.Arguments[0]
+	}
+	postLimit, err := strconv.Atoi(limitStr)
+	if err != nil {
+		return err
+	}
+
+	if postLimit <= 0 {
+		postLimit = 2
+	} else if postLimit > 100 {
+		postLimit = 100
+	}
+
+	posts, err := s.db.GetPosts(context.Background(), int32(postLimit))
+	if err != nil {
+		return err
+	}
+
+	for i, post := range posts {
+		fmt.Println("Post - ", i+1)
+		fmt.Println("Title: ", post.Title)
+		fmt.Println("Description: ", post.Description.String)
+		fmt.Println("Published At: ", post.PublishedAt.Time)
+	}
+
+	return nil
+}
+
 func (c *commands) run(s *state, cmd command) error {
-	err := c.List[cmd.Name](s, cmd)
+	command, ok := c.List[cmd.Name]
+	if !ok {
+		return fmt.Errorf("Command not found!\n")
+	}
+	err := command(s, cmd)
 
 	if err != nil {
 		return err
@@ -287,12 +325,46 @@ func scrapeFeeds(s *state) error {
 		return fmt.Errorf("Failed to fetch rss for %v: %v", feed.Url, err)
 	}
 
-	fmt.Println("RSS Channel Title: ", html.UnescapeString(rss.Channel.Title))
-	// fmt.Println("RSS Channel Description: ", html.UnescapeString(rss.Channel.Description))
-	// for _, item := range rss.Channel.Item {
-	// 	fmt.Println("\tRSS Item Title: ", html.UnescapeString(item.Title))
-	// 	fmt.Println("\tRSS Item Description: ", html.UnescapeString(item.Description))
-	// }
+	for _, item := range rss.Channel.Item {
+		err := savePost(s, feed.ID, item)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func savePost(s *state, feedID uuid.UUID, item RSSItem) error {
+	formattedPubDate, _ := time.Parse(time.RFC1123Z, html.UnescapeString(item.PubDate))
+	_, err := s.db.CreatePosts(context.Background(), database.CreatePostsParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		Title:     html.UnescapeString(item.Title),
+		Description: sql.NullString{
+			String: html.UnescapeString(item.Description),
+			Valid:  true,
+		},
+		Url: html.UnescapeString(item.Link),
+		PublishedAt: sql.NullTime{
+			Time:  formattedPubDate,
+			Valid: true,
+		},
+		FeedID: feedID,
+	})
+	var pqErr *pq.Error
+	if err != nil {
+		if errors.As(err, &pqErr) {
+			if pqErr.Code == "23505" {
+				fmt.Printf("%v already exist!\n", item.Link)
+				return nil
+			}
+		}
+		return err
+	}
+	fmt.Println("\tRSS Item Title: ", html.UnescapeString(item.Title))
+	fmt.Println("\tRSS Item Description: ", html.UnescapeString(item.Description))
 
 	return nil
 }
